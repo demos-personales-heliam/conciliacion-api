@@ -1,0 +1,10 @@
+{
+  "consumidor": "conciliacion-api",
+  "descripcion": "Servicio backend que concilia pagos: pregunta a pagos-api el estado de cada pago y resume los pagos por estado.",
+  "api": "pagos-api",
+  "versionContrato": "2.0.0",
+  "operaciones": ["obtenerPago", "listarPagos"],
+  "campos": {
+    "Pago": ["id", "monto", "moneda", "estado"]
+  }
+}
