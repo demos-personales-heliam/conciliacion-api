@@ -28,12 +28,9 @@ public class PagosCliente {
 
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
 
-    /** obtenerPago: vacío si pagos-api responde 404. */
+    /** obtenerPago. Refactor: toda respuesta distinta de 200 se trata como "pagos-api no disponible". */
     public Optional<PagoRemoto> obtenerPago(String id) {
         HttpResponse<String> r = get("/pagos/" + URLEncoder.encode(id, StandardCharsets.UTF_8));
-        if (r.statusCode() == 404) {
-            return Optional.empty();
-        }
         exigir200(r);
         return Optional.of(leer(r.body(), new TypeReference<PagoRemoto>() { }));
     }
