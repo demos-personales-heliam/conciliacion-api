@@ -7,9 +7,11 @@
 #   (en paralelo)                    no levantan nada
 #            |
 #            v
-#   ETAPA 2 · CONTRATO               prueba de contrato del consumer
-#   (contra el mock)                 el servicio levantado apunta al mock de Microcks de su versión, no al
-#                                    pagos-api real: así prueba cada casuística del contrato (404, lista vacía...)
+#   ETAPA 2 · COMPONENTE             pruebas de componente · prueba de contrato del consumer
+#   (el servicio solo, con dobles)   las dos levantan el mismo build sin el pagos-api real:
+#                                      - componente: un doble propio, para las reglas de negocio de conciliación
+#                                      - contrato: el mock de Microcks de su versión, para cada casuística del
+#                                        contrato (404, lista vacía...)
 #            |
 #            v
 #   PUERTA DE CALIDAD                decide y registra el resultado y qué usa del contrato
@@ -95,7 +97,7 @@ jobs:
         run: node .contratos/.ci/scripts/consumer-preparar.js --sin-microcks
 
   # =========================================================================
-  # ETAPA 2 · CONTRATO. El servicio real contra el mock de su versión.
+  # ETAPA 2 · COMPONENTE. El servicio solo, con dobles; los dos jobs corren a la vez.
   # =========================================================================
 
   contrato:
@@ -166,6 +168,68 @@ jobs:
         if: failure()
         run: docker logs microcks 2>&1 | tail -60
 
+  componente:
+    name: "2 · pruebas de componente (Karate con doble propio)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: [build, unitarias, declaracion]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/contratos-api
+          ref: main
+          path: .contratos
+      - uses: ./.contratos/.ci/accion
+        with:
+          registro-token: ${{ secrets.REGISTRO_TOKEN }}
+          karate: "true"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: actions/download-artifact@v4
+        with:
+          name: conciliacion-api-build
+          path: target/quarkus-app
+
+      # Un doble propio de pagos-api (Karate mock), con datos pensados para las reglas de negocio
+      - name: Levanta el doble de pagos-api (8090)
+        run: |
+          mkdir -p build
+          nohup java -jar .herramientas/karate.jar -m karate/dobles/doble-pagos.feature -p 8090 > build/doble.log 2>&1 &
+          for i in $(seq 1 60); do curl -s -o /dev/null "http://localhost:8090/pagos?estado=APROBADO" && exit 0; sleep 1; done
+          echo "::error::El doble no respondió"; tail -30 build/doble.log; exit 1
+
+      - name: Levanta conciliacion-api apuntando al doble
+        id: app
+        env:
+          PAGOS_API_URL: http://localhost:8090
+        run: |
+          nohup java -jar target/quarkus-app/quarkus-run.jar > build/conciliacion-api.log 2>&1 &
+          for i in $(seq 1 60); do
+            curl -s -o /dev/null "http://localhost:8081/conciliaciones?estado=APROBADO" && { echo "Responde"; exit 0; }
+            sleep 1
+          done
+          echo "::error::conciliacion-api no respondió en 60 s"; tail -40 build/conciliacion-api.log; exit 1
+
+      - name: Karate · reglas de negocio de conciliación
+        run: |
+          rm -rf build/componente
+          java -DbaseUrl=http://localhost:8081 -jar .herramientas/karate.jar -g karate -o build/componente -f cucumber:json karate/componente
+
+      - name: Resultado de Karate
+        if: always() && steps.app.outcome == 'success'
+        run: node .contratos/.ci/scripts/reporte-karate.js --dir build/componente --titulo "Pruebas de componente" || true
+
+      - name: Reportes
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reporte-componente
+          path: build
+          if-no-files-found: ignore
+
   # =========================================================================
   # PUERTA · decide y deja en el registro el resultado y qué usa del contrato.
   # =========================================================================
@@ -175,7 +239,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     if: always()
-    needs: [build, unitarias, declaracion, contrato]
+    needs: [build, unitarias, declaracion, componente, contrato]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
@@ -197,7 +261,8 @@ jobs:
             echo "| build | 1 commit | ${{ needs.build.result }} | sí |"
             echo "| pruebas unitarias | 1 commit | ${{ needs.unitarias.result }} | sí |"
             echo "| contrato.json | 1 commit | ${{ needs.declaracion.result }} | sí |"
-            echo "| prueba de contrato del consumer | 2 contrato | ${{ needs.contrato.result }} | sí |"
+            echo "| pruebas de componente | 2 componente | ${{ needs.componente.result }} | sí |"
+            echo "| prueba de contrato del consumer | 2 componente | ${{ needs.contrato.result }} | sí |"
             echo ""
             echo "La integración con el pagos-api real no corre aquí: corre en \`entrega.yml\`, después de desplegar en QA."
           } >> "$GITHUB_STEP_SUMMARY"
@@ -207,7 +272,7 @@ jobs:
         if: needs.declaracion.result == 'success'
         env:
           PASOS: >-
-            Pruebas unitarias=${{ needs.unitarias.result }},Prueba de contrato del consumer=${{ needs.contrato.result }}
+            Pruebas unitarias=${{ needs.unitarias.result }},Pruebas de componente=${{ needs.componente.result }},Prueba de contrato del consumer=${{ needs.contrato.result }}
         run: node .contratos/.ci/scripts/registrar-verificacion.js --rol consumer --pasos "$PASOS"
 
       - name: Decidir
@@ -215,6 +280,7 @@ jobs:
           if [ "${{ needs.build.result }}" = "success" ] \
           && [ "${{ needs.unitarias.result }}" = "success" ] \
           && [ "${{ needs.declaracion.result }}" = "success" ] \
+          && [ "${{ needs.componente.result }}" = "success" ] \
           && [ "${{ needs.contrato.result }}" = "success" ]; then
             echo "Puerta abierta: el build es candidato a desplegarse."
           else
