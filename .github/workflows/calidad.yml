@@ -1,0 +1,223 @@
+# ===========================================================================
+# PIPELINE DE CALIDAD · conciliacion-api (consumer backend, Quarkus)
+#
+# Cada job es un gate. El orden lo dan los `needs:`, no el orden del archivo.
+#
+#   ETAPA 1 · COMMIT                 build · unitarias · contrato.json
+#   (en paralelo)                    no levantan nada
+#            |
+#            v
+#   ETAPA 2 · CONTRATO               prueba de contrato del consumer
+#   (contra el mock)                 el servicio levantado apunta al mock de Microcks de su versión, no al
+#                                    pagos-api real: así prueba cada casuística del contrato (404, lista vacía...)
+#            |
+#            v
+#   PUERTA DE CALIDAD                decide y registra el resultado y qué usa del contrato
+#
+# Si la puerta queda en verde en main, arranca entrega.yml: can-i-deploy → QA → integración → Producción.
+# ===========================================================================
+name: Pipeline de calidad
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CT_COMPONENTE: conciliacion-api
+
+jobs:
+  # =========================================================================
+  # ETAPA 1 · COMMIT. Los tres corren a la vez.
+  # =========================================================================
+
+  build:
+    name: "1 · build (Maven · Quarkus)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: maven
+      - name: Empaqueta, sin pruebas (las unitarias son otro gate)
+        run: mvn -B -ntp package -DskipTests
+      - uses: actions/upload-artifact@v4
+        with:
+          name: conciliacion-api-build
+          path: target/quarkus-app
+          retention-days: 3
+
+  unitarias:
+    name: "1 · pruebas unitarias"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: maven
+      - name: JUnit
+        run: mvn -B -ntp test
+      - name: Reporte de las unitarias
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reporte-unitarias
+          path: target/surefire-reports
+          if-no-files-found: ignore
+
+  declaracion:
+    name: "1 · contrato.json (versión aprobada y qué usa)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/contratos-api
+          ref: main
+          path: .contratos
+      - uses: ./.contratos/.ci/accion
+        with:
+          registro-token: ${{ secrets.REGISTRO_TOKEN }}
+      # La versión fijada tiene que estar aprobada, y lo que declara usar tiene que existir en ella
+      - name: Versión fijada y operaciones y campos que usa
+        run: node .contratos/.ci/scripts/consumer-preparar.js --sin-microcks
+
+  # =========================================================================
+  # ETAPA 2 · CONTRATO. El servicio real contra el mock de su versión.
+  # =========================================================================
+
+  contrato:
+    name: "2 · prueba de contrato del consumer (Karate contra el mock)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: [build, unitarias, declaracion]
+    steps:
+      # Microcks baja su imagen mientras se prepara lo demás. En el banco sería el Microcks compartido.
+      - name: Microcks
+        run: |
+          docker run -d --name microcks -p 8585:8080 --add-host=host.docker.internal:host-gateway \
+            quay.io/microcks/microcks-uber:1.13.0
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/contratos-api
+          ref: main
+          path: .contratos
+      - uses: ./.contratos/.ci/accion
+        with:
+          registro-token: ${{ secrets.REGISTRO_TOKEN }}
+          karate: "true"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: actions/download-artifact@v4
+        with:
+          name: conciliacion-api-build
+          path: target/quarkus-app
+
+      - name: Mock de su versión (Microcks)
+        id: mock
+        run: node .contratos/.ci/scripts/consumer-preparar.js
+
+      - name: Levanta conciliacion-api apuntando al mock
+        id: app
+        env:
+          PAGOS_API_URL: ${{ steps.mock.outputs.mock_url }}
+        run: |
+          mkdir -p build
+          nohup java -jar target/quarkus-app/quarkus-run.jar > build/conciliacion-api.log 2>&1 &
+          for i in $(seq 1 60); do
+            curl -s -o /dev/null "http://localhost:8081/conciliaciones?estado=APROBADO" && { echo "Responde"; exit 0; }
+            sleep 1
+          done
+          echo "::error::conciliacion-api no respondió en 60 s"; tail -40 build/conciliacion-api.log; exit 1
+
+      - name: Karate · cada casuística del contrato
+        run: |
+          rm -rf build/contrato
+          java -DbaseUrl=http://localhost:8081 -jar .herramientas/karate.jar -g karate -o build/contrato -f cucumber:json karate/contrato
+
+      - name: Resultado de Karate
+        if: always() && steps.app.outcome == 'success'
+        run: node .contratos/.ci/scripts/reporte-karate.js --dir build/contrato --titulo "Prueba de contrato del consumer" || true
+
+      - name: Reportes
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reporte-contrato
+          path: build
+          if-no-files-found: ignore
+
+      - name: Log de Microcks
+        if: failure()
+        run: docker logs microcks 2>&1 | tail -60
+
+  # =========================================================================
+  # PUERTA · decide y deja en el registro el resultado y qué usa del contrato.
+  # =========================================================================
+
+  puerta:
+    name: "Puerta de calidad"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: always()
+    needs: [build, unitarias, declaracion, contrato]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/contratos-api
+          ref: main
+          path: .contratos
+      - uses: ./.contratos/.ci/accion
+        with:
+          registro-token: ${{ secrets.REGISTRO_TOKEN }}
+
+      - name: Resumen
+        run: |
+          {
+            echo "## Puerta de calidad"
+            echo ""
+            echo "| Gate | Etapa | Resultado | Bloquea |"
+            echo "|---|---|---|---|"
+            echo "| build | 1 commit | ${{ needs.build.result }} | sí |"
+            echo "| pruebas unitarias | 1 commit | ${{ needs.unitarias.result }} | sí |"
+            echo "| contrato.json | 1 commit | ${{ needs.declaracion.result }} | sí |"
+            echo "| prueba de contrato del consumer | 2 contrato | ${{ needs.contrato.result }} | sí |"
+            echo ""
+            echo "La integración con el pagos-api real no corre aquí: corre en \`entrega.yml\`, después de desplegar en QA."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # Sin una versión aprobada no hay nada que registrar
+      - name: Registra el resultado y qué usa (registro de versiones)
+        if: needs.declaracion.result == 'success'
+        env:
+          PASOS: >-
+            Pruebas unitarias=${{ needs.unitarias.result }},Prueba de contrato del consumer=${{ needs.contrato.result }}
+        run: node .contratos/.ci/scripts/registrar-verificacion.js --rol consumer --pasos "$PASOS"
+
+      - name: Decidir
+        run: |
+          if [ "${{ needs.build.result }}" = "success" ] \
+          && [ "${{ needs.unitarias.result }}" = "success" ] \
+          && [ "${{ needs.declaracion.result }}" = "success" ] \
+          && [ "${{ needs.contrato.result }}" = "success" ]; then
+            echo "Puerta abierta: el build es candidato a desplegarse."
+          else
+            echo "Puerta cerrada: al menos un gate bloqueante no pasó."
+            exit 1
+          fi
