@@ -30,7 +30,7 @@ import org.eclipse.microprofile.config.inject.ConfigProperty;
 // pago inexistente: ese caso es del contrato, no una regla de negocio propia).
 //
 // De quién es la falla: del consumer. pagos-api cumple el contrato; este cliente dejó de manejar una respuesta
-// que el contrato documenta. Busca "❌" para ver el error.
+// que el contrato documenta. Busca "❌" para ver el error..
 // ================================================================================================================
 
 /** Cliente de pagos-api (operaciones obtenerPago y listarPagos del contrato). */
