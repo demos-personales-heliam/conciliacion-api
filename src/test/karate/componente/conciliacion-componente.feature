@@ -1,6 +1,6 @@
 Feature: conciliacion-api · pruebas de componente (reglas de negocio)
 
-  conciliacion-api levantada sola, con un doble propio de pagos-api (karate/dobles/doble-pagos.feature).
+  conciliacion-api levantada sola, con un doble propio de pagos-api (src/test/karate/dobles/doble-pagos.feature).
   Prueba las reglas de conciliación con datos elegidos para eso. Cómo trata cada respuesta del contrato (404,
   lista vacía, campos) lo prueba la prueba de contrato del consumer contra el mock de Microcks.
 

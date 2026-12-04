@@ -29,4 +29,4 @@ done
 
 rm -rf build/integracion
 java -DbaseUrl=http://localhost:8081 -DpagosUrl="$PAGOS_API_URL" \
-  -jar "$KARATE_JAR" -g karate -o build/integracion -f cucumber:json karate/integracion
+  -jar "$KARATE_JAR" -g src/test/karate -o build/integracion -f cucumber:json src/test/karate/integracion

@@ -2,7 +2,7 @@ Feature: Doble de pagos-api para las pruebas de componente de conciliacion-api
 
   Un doble propio, con datos pensados para las reglas de negocio de conciliación (varias monedas, varios estados).
   No sale del contrato: para probar cada casuística del contrato está la prueba de contrato contra Microcks.
-  Lo levanta el pipeline con: java -jar karate.jar -m karate/dobles/doble-pagos.feature -p 8090
+  Lo levanta el pipeline con: java -jar karate.jar -m src/test/karate/dobles/doble-pagos.feature -p 8090
 
   Background:
     * def pagos =
