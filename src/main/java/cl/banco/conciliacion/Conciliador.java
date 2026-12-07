@@ -5,7 +5,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 
-/** Reglas de negocio de conciliación. No depende de pagos-api: se prueba con pruebas unitarias. */.
+/** Reglas de negocio de conciliación. No depende de pagos-api: se prueba con pruebas unitarias. */
 public final class Conciliador {
 
     private Conciliador() {
